@@ -6,9 +6,10 @@ import { ProblemFilter } from './common/problem.filter';
 import { DatabaseModule } from './db/database';
 import { HealthController } from './health/health.controller';
 import { IngestModule } from './ingest/ingest.module';
+import { TopologyModule } from './topology/topology.module';
 
 @Module({
-  imports: [CommonModule, DatabaseModule, IngestModule, CisModule],
+  imports: [CommonModule, DatabaseModule, IngestModule, CisModule, TopologyModule],
   controllers: [HealthController],
   providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
 })
