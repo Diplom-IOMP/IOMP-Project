@@ -14,6 +14,7 @@ interface EventTypeRule {
   condition_id?: string;
   labels?: { required?: Record<string, unknown> };
   fingerprint_labels?: string[];
+  opens_alert?: boolean;
 }
 const registry = JSON.parse(readFileSync(join(generated, 'event-types.json'), 'utf8')) as {
   types: Record<string, EventTypeRule>;
@@ -106,4 +107,9 @@ export function checkEventTypeRules(event: {
 
 export function fingerprintLabels(eventType: string): string[] {
   return registry.types[eventType]?.fingerprint_labels ?? [];
+}
+
+// Whether events of this type take part in alerts (`opens_alert` in contracts/event-types.yaml).
+export function opensAlert(eventType: string): boolean {
+  return registry.types[eventType]?.opens_alert === true;
 }

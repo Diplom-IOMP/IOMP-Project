@@ -152,4 +152,51 @@ export const migrations: { id: string; sql: string }[] = [
       CREATE INDEX relationships_to_idx ON relationships (to_ci_id, type);
     `,
   },
+  {
+    id: '004_alerts',
+    sql: `
+      -- Alerts (contract iomp-v1 Alert, platform spec FR-ALERTING-001, FR-CORRELATION-001/007).
+      -- One row per cycle of one condition; at most one Active row per scope + fingerprint.
+      CREATE TABLE alerts (
+        id uuid PRIMARY KEY,
+        scope text NOT NULL,
+        fingerprint text NOT NULL,
+        cycle integer NOT NULL CHECK (cycle >= 1),
+        status text NOT NULL CHECK (status IN ('Active', 'Cleared')),
+        severity text NOT NULL,
+        -- Sort rank for severity: Critical 5 ... Info 1, Unknown 0.
+        severity_rank smallint GENERATED ALWAYS AS (
+          CASE severity WHEN 'Critical' THEN 5 WHEN 'High' THEN 4 WHEN 'Medium' THEN 3
+            WHEN 'Low' THEN 2 WHEN 'Info' THEN 1 ELSE 0 END
+        ) STORED,
+        event_type text NOT NULL,
+        title text NOT NULL,
+        source_id uuid NOT NULL REFERENCES data_sources (id),
+        source_object_id text,
+        condition_id text,
+        ci_id uuid REFERENCES cis (id),
+        first_seen_at timestamptz NOT NULL,
+        last_seen_at timestamptz NOT NULL,
+        -- source_sequence of the newest counted event, when it had one.
+        last_sequence bigint,
+        event_count integer NOT NULL CHECK (event_count >= 1),
+        opening_event_id uuid NOT NULL REFERENCES events (event_id),
+        last_event_id uuid NOT NULL REFERENCES events (event_id),
+        recovery_event_id uuid REFERENCES events (event_id),
+        cleared_at timestamptz,
+        recovery_sequence bigint,
+        acknowledged_at timestamptz,
+        acknowledged_by text,
+        acknowledgment_reason text,
+        suppressed_until timestamptz,
+        version integer NOT NULL CHECK (version >= 1),
+        created_at timestamptz NOT NULL,
+        updated_at timestamptz NOT NULL,
+        UNIQUE (scope, fingerprint, cycle)
+      );
+      CREATE UNIQUE INDEX alerts_active_idx ON alerts (scope, fingerprint) WHERE status = 'Active';
+      CREATE INDEX alerts_list_idx ON alerts (severity_rank DESC, last_seen_at DESC, id);
+      CREATE INDEX alerts_source_idx ON alerts (source_id);
+    `,
+  },
 ];

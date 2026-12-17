@@ -15,6 +15,7 @@ import {
   validateInputEvent,
 } from '../contract/contract';
 import { Database } from '../db/database';
+import { applyEventToAlerts } from '../alerts/alert-lifecycle';
 import { fingerprint } from './fingerprint';
 
 type IngestRequest = Schemas['IngestRequest'];
@@ -150,6 +151,7 @@ export class IngestService {
       }
       const eventId = randomUUID();
       const occurredAt = new Date(event.timestamp);
+      const eventFingerprint = fingerprint(request.source_id, event);
       await tx.query(
         `INSERT INTO events (event_id, source_id, source_event_id, source_revision, receipt_id, event_type,
            severity, status, source_object_id, condition_id, fingerprint, occurred_at, ingested_at, late, payload)
@@ -165,13 +167,27 @@ export class IngestService {
           event.status,
           event.source_object_id ?? null,
           event.condition_id ?? null,
-          fingerprint(request.source_id, event),
+          eventFingerprint,
           occurredAt,
           now,
           now.getTime() - occurredAt.getTime() > LATE_AFTER_MS,
           event,
         ],
       );
+      await applyEventToAlerts(tx, {
+        eventId,
+        sourceId: request.source_id,
+        eventType: event.event_type,
+        severity: event.severity,
+        status: event.status,
+        title: event.title,
+        sourceObjectId: event.source_object_id ?? null,
+        conditionId: event.condition_id ?? null,
+        fingerprint: eventFingerprint,
+        occurredAt,
+        sequence: event.source_sequence ?? null,
+        now,
+      });
       items[index] = { index, source_event_id: event.source_event_id, event_id: eventId, status: 'Accepted' };
     }
 
