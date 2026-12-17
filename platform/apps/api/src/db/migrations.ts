@@ -117,4 +117,39 @@ export const migrations: { id: string; sql: string }[] = [
       CREATE INDEX cis_ip_idx ON cis USING gin (ip_addresses);
     `,
   },
+  {
+    id: '003_relationships',
+    sql: `
+      -- Topology edges (contract iomp-v1 Relationship, platform spec 4.3, FR-TOPOLOGY-001/002).
+      -- An undirected connects_to edge is stored with its CI pair in canonical order.
+      CREATE TABLE relationships (
+        id uuid PRIMARY KEY,
+        from_ci_id uuid NOT NULL REFERENCES cis (id),
+        to_ci_id uuid NOT NULL REFERENCES cis (id),
+        type text NOT NULL,
+        direction text NOT NULL,
+        status text NOT NULL,
+        weight double precision NOT NULL DEFAULT 1 CHECK (weight BETWEEN 0 AND 1),
+        criticality integer CHECK (criticality BETWEEN 1 AND 5),
+        confidence double precision NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+        propagates_failure boolean NOT NULL,
+        source_id uuid REFERENCES data_sources (id),
+        evidence jsonb NOT NULL,
+        evidence_ref text,
+        valid_from timestamptz NOT NULL,
+        valid_to timestamptz,
+        observed_at timestamptz,
+        version integer NOT NULL CHECK (version >= 1),
+        author text NOT NULL,
+        status_reason text,
+        recorded_at timestamptz NOT NULL,
+        updated_at timestamptz NOT NULL,
+        CHECK (from_ci_id <> to_ci_id)
+      );
+      -- At most one active edge per canonical key (RELATIONSHIP_EXISTS).
+      CREATE UNIQUE INDEX relationships_active_key_idx ON relationships (from_ci_id, to_ci_id, type)
+        WHERE status IN ('Proposed', 'Confirmed');
+      CREATE INDEX relationships_to_idx ON relationships (to_ci_id, type);
+    `,
+  },
 ];
