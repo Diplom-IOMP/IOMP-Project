@@ -152,4 +152,86 @@ export const migrations: { id: string; sql: string }[] = [
       CREATE INDEX relationships_to_idx ON relationships (to_ci_id, type);
     `,
   },
+  {
+    // 004 is taken by the alerts branch (#38); ids are names, order is the array order.
+    id: '005_telemetry',
+    sql: `
+      -- OTLP metrics, logs and traces (contracts/otlp-profile.yaml, ADR-PL-003). PostgreSQL is the
+      -- interim store; duplicates from OTLP retries are kept, as the profile allows.
+      CREATE TABLE metric_series (
+        id uuid PRIMARY KEY,
+        source_id uuid NOT NULL REFERENCES data_sources (id),
+        -- SHA-256 of source, name, type, unit, resource and point attributes.
+        series_key text NOT NULL UNIQUE,
+        name text NOT NULL,
+        type text NOT NULL,
+        unit text NOT NULL,
+        temporality text,
+        is_monotonic boolean,
+        description text NOT NULL,
+        resource jsonb NOT NULL,
+        attributes jsonb NOT NULL,
+        scope_name text NOT NULL,
+        created_at timestamptz NOT NULL,
+        last_seen_at timestamptz NOT NULL
+      );
+      CREATE INDEX metric_series_name_idx ON metric_series (source_id, name);
+
+      CREATE TABLE metric_points (
+        series_id uuid NOT NULL REFERENCES metric_series (id),
+        time timestamptz NOT NULL,
+        time_unix_nano numeric(20) NOT NULL,
+        start_time timestamptz,
+        -- Gauge and sum value; null for histograms and summaries.
+        value double precision,
+        -- Histogram, exponential histogram and summary details.
+        details jsonb,
+        flags integer NOT NULL,
+        received_at timestamptz NOT NULL
+      );
+      CREATE INDEX metric_points_series_time_idx ON metric_points (series_id, time);
+
+      CREATE TABLE log_records (
+        id uuid PRIMARY KEY,
+        source_id uuid NOT NULL REFERENCES data_sources (id),
+        time timestamptz,
+        observed_time timestamptz,
+        severity_number integer NOT NULL,
+        severity_text text NOT NULL,
+        severity text NOT NULL,
+        body jsonb,
+        attributes jsonb NOT NULL,
+        resource jsonb NOT NULL,
+        scope_name text NOT NULL,
+        trace_id text,
+        span_id text,
+        flags integer NOT NULL,
+        received_at timestamptz NOT NULL
+      );
+      CREATE INDEX log_records_source_time_idx ON log_records (source_id, time);
+      CREATE INDEX log_records_trace_idx ON log_records (trace_id) WHERE trace_id IS NOT NULL;
+
+      CREATE TABLE spans (
+        id uuid PRIMARY KEY,
+        source_id uuid NOT NULL REFERENCES data_sources (id),
+        trace_id text NOT NULL,
+        span_id text NOT NULL,
+        parent_span_id text,
+        trace_state text NOT NULL,
+        name text NOT NULL,
+        kind integer NOT NULL,
+        start_time timestamptz NOT NULL,
+        end_time timestamptz NOT NULL,
+        status_code integer NOT NULL,
+        status_message text NOT NULL,
+        attributes jsonb NOT NULL,
+        resource jsonb NOT NULL,
+        scope_name text NOT NULL,
+        flags integer NOT NULL,
+        received_at timestamptz NOT NULL
+      );
+      CREATE INDEX spans_trace_idx ON spans (trace_id, start_time);
+      CREATE INDEX spans_source_time_idx ON spans (source_id, start_time);
+    `,
+  },
 ];

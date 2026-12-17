@@ -56,7 +56,7 @@ interface SeedOptions {
 export async function resetAndSeed(db: Database, options: SeedOptions = {}): Promise<Seed> {
   const sourceId = options.sourceId ?? FIXTURE_SOURCE_ID;
   await db.pool.query(
-    'TRUNCATE relationships, cis, events, idempotency_records, api_keys, service_account_sources, service_accounts, data_sources',
+    'TRUNCATE metric_points, metric_series, log_records, spans, relationships, cis, events, idempotency_records, api_keys, service_account_sources, service_accounts, data_sources',
   );
   await db.pool.query(
     `INSERT INTO data_sources (id, name, type, quota_tokens, quota_events_per_second)
