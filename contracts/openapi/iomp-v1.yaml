@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: IOMP public API v1 (agent-facing subset)
-  version: 0.1.0
+  version: 0.2.0
   summary: The part of the IOMP /api/v1 surface that the IOMP Agent uses.
   description: |
     Contract v0. Source: platform spec 8.1 (general contract) and 8.2 (minimal endpoints),
@@ -39,6 +39,8 @@ tags:
     description: Configuration items (inventory)
   - name: topology
     description: Relationships between configuration items
+  - name: alerts
+    description: Alerts built from ingested events, and their acknowledgment
 
 paths:
   /api/v1/events:ingest:
@@ -379,6 +381,144 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/alerts:
+    get:
+      tags: [alerts]
+      operationId: listAlerts
+      summary: List alerts
+      description: |
+        Permission `data.read`; results are limited to the caller's scope (for a service account,
+        alerts of its data sources). An alert is one cycle of one condition: see the `Alert` schema
+        for how ingested events open, repeat and clear it.
+
+        Severity sorts by rank `Critical` > `High` > `Medium` > `Low` > `Info` > `Unknown`.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: sort
+          in: query
+          description: |
+            Comma-separated fields, `-` for descending. Allowed fields are `severity`,
+            `last_seen_at`, `first_seen_at`, `id`. `id` is always the final tie-breaker.
+          schema:
+            type: string
+            default: -severity,-last_seen_at,id
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/AlertStatus'
+        - name: severity
+          in: query
+          description: Comma-separated list, for example `Critical,High`.
+          schema:
+            type: string
+        - name: suppressed
+          in: query
+          description: '`true`: `suppressed_until` is in the future; `false`: it is null or in the past.'
+          schema:
+            type: boolean
+        - name: acknowledged
+          in: query
+          schema:
+            type: boolean
+        - name: ci_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: source_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: fingerprint
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          description: Free-text search over `title`; an alert ID matches exactly.
+          schema:
+            type: string
+            maxLength: 512
+      responses:
+        '200':
+          description: A page of alerts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/alerts/{id}/acknowledgments:
+    post:
+      tags: [alerts]
+      operationId: acknowledgeAlert
+      summary: Acknowledge an alert
+      description: |
+        Permission `incident.ack`. Records the first human reaction to this alert cycle
+        (platform spec FR-ALERTING-006): `acknowledgment` gets the actor, time and reason, and
+        `version` goes up. Acknowledgment does not clear or suppress the alert, and repeats
+        keep counting. A new cycle of the same condition is a new alert and is not acknowledged.
+
+        409 `ALERT_NOT_ACTIVE` when the alert is `Cleared`; 409 `ALERT_ALREADY_ACKNOWLEDGED`
+        when this cycle is already acknowledged. A retry with the same `Idempotency-Key` and body
+        returns the first response.
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlertAcknowledgmentCreate'
+      responses:
+        '200':
+          description: Acknowledged.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Alert'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
 components:
   securitySchemes:
     apiKey:
@@ -493,7 +633,8 @@ components:
     Conflict:
       description: |
         `IDEMPOTENCY_CONFLICT` (same key, different body), `CI_IDENTITY_CONFLICT` or
-        `RELATIONSHIP_EXISTS` (with `existing_id`). Do not retry with a new key blindly.
+        `RELATIONSHIP_EXISTS` (with `existing_id`), `ALERT_NOT_ACTIVE` or `ALERT_ALREADY_ACKNOWLEDGED`.
+        Do not retry with a new key blindly.
       content:
         application/problem+json:
           schema:
@@ -1184,6 +1325,154 @@ components:
         observed_at:
           type: string
           format: date-time
+
+    AlertStatus:
+      type: string
+      enum: [Active, Cleared]
+
+    Alert:
+      type: object
+      description: |
+        One cycle of one condition (platform spec FR-ALERTING-001, FR-CORRELATION-001/007).
+        The platform builds alerts from ingested events; clients never create them.
+
+        - Only event types with `opens_alert: true` in `event-types.yaml` take part. Events with
+          status `Unknown` and `Duplicate` receipt items never change an alert.
+        - At most one `Active` alert per scope + `fingerprint`. An `Active` event with no active
+          alert opens one with the next `cycle` number (1 for the first cycle of a fingerprint).
+          An `Active` event with an active alert is a repeat: `event_count` goes up,
+          `last_seen_at` becomes the latest event time, and the newest event sets `severity`
+          and `title`.
+        - A `Cleared` event closes the active alert only when it is newer than every event already
+          counted in it: higher `source_sequence` when both events have one, otherwise a later
+          `timestamp`. An older or equal recovery is stored as an event and changes nothing here,
+          so a late recovery never closes a newer firing.
+        - An `Active` event that is not newer than the recovery that closed the last cycle does not
+          open a new cycle.
+        - Events stay stored and searchable whatever happens to the alert.
+
+        `version` changes on every update, including repeats.
+      required:
+        - id
+        - fingerprint
+        - cycle
+        - status
+        - severity
+        - event_type
+        - title
+        - source_id
+        - first_seen_at
+        - last_seen_at
+        - event_count
+        - opening_event_id
+        - last_event_id
+        - version
+      properties:
+        id:
+          type: string
+          format: uuid
+        fingerprint:
+          type: string
+          description: Fingerprint v1 of the condition, the same value as on its events.
+        cycle:
+          type: integer
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/AlertStatus'
+        severity:
+          $ref: '#/components/schemas/Severity'
+        event_type:
+          type: string
+        title:
+          type: string
+        source_id:
+          type: string
+          format: uuid
+        source_object_id:
+          type: [string, 'null']
+        condition_id:
+          type: [string, 'null']
+        ci_id:
+          type: [string, 'null']
+          format: uuid
+          description: The CI of the source with this `source_object_id`, when one exists.
+        first_seen_at:
+          type: string
+          format: date-time
+          description: Event time of the opening event.
+        last_seen_at:
+          type: string
+          format: date-time
+          description: Latest event time among the `Active` events of this cycle.
+        event_count:
+          type: integer
+          minimum: 1
+          description: Opening and repeat events of this cycle; the recovery is not counted.
+        opening_event_id:
+          type: string
+          format: uuid
+        last_event_id:
+          type: string
+          format: uuid
+          description: The newest `Active` event of this cycle.
+        recovery_event_id:
+          type: [string, 'null']
+          format: uuid
+        cleared_at:
+          type: [string, 'null']
+          format: date-time
+          description: Event time of the recovery.
+        acknowledgment:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/AlertAcknowledgment'
+        suppressed_until:
+          type: [string, 'null']
+          format: date-time
+          description: Notifications for this alert are suppressed until this time. The alert stays visible.
+        version:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AlertAcknowledgment:
+      type: object
+      required: [acknowledged_at, actor, reason]
+      properties:
+        acknowledged_at:
+          type: string
+          format: date-time
+        actor:
+          type: string
+          description: Who acknowledged, for example `service_account:<id>` or `user:<id>`.
+        reason:
+          type: string
+
+    AlertAcknowledgmentCreate:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1024
+
+    AlertList:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Alert'
+        next_cursor:
+          type: [string, 'null']
 
   examples:
     IngestOpening:
