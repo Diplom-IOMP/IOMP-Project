@@ -3,6 +3,7 @@ import { createGunzip } from 'node:zlib';
 import { Transform, type Readable } from 'node:stream';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { encodeStatus } from '../otlp/codec';
 import { ProblemError } from './problem';
 
 declare module 'fastify' {
@@ -28,6 +29,15 @@ export function createAdapter(): FastifyAdapter {
 }
 
 export function sendProblem(req: FastifyRequest, reply: FastifyReply, problem: ProblemError): void {
+  // OTLP/HTTP answers errors with a protobuf google.rpc.Status, not problem+json (ADR-PL-003).
+  if (req.url.startsWith('/otlp/')) {
+    void reply
+      .status(problem.status)
+      .headers(problem.headers())
+      .type('application/x-protobuf')
+      .send(encodeStatus(problem.status, problem.message));
+    return;
+  }
   void reply
     .status(problem.status)
     .headers(problem.headers())
@@ -64,8 +74,13 @@ export function configureApp(app: NestFastifyApplication): void {
   fastify.addHook('preParsing', async (req, _reply, payload) => decodeBody(req, payload));
 
   fastify.removeAllContentTypeParsers();
-  // JSON and JSON Merge Patch only (platform spec 8.1). Each route checks which one it takes
-  // with requireContentType(); any other media type is 415.
+  // JSON and JSON Merge Patch (platform spec 8.1), Protobuf for OTLP. Each route checks which one
+  // it takes with requireContentType(); any other media type is 415.
+  // OTLP/HTTP Protobuf (contracts/otlp-profile.yaml): the body stays a Buffer.
+  fastify.addContentTypeParser('application/x-protobuf', { parseAs: 'buffer' }, (req, body, done) => {
+    req.rawBody = body as Buffer;
+    done(null, body);
+  });
   fastify.addContentTypeParser(['application/json', 'application/merge-patch+json'], { parseAs: 'buffer' }, (req, body, done) => {
     const raw = body as Buffer;
     req.rawBody = raw;

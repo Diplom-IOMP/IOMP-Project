@@ -1,0 +1,52 @@
+// Subset of opentelemetry-proto v1.3.2 (Apache-2.0) collector services, and google.rpc.Status.
+// See README.md.
+syntax = "proto3";
+
+package opentelemetry.proto.collector.v1;
+
+import "metrics.proto";
+import "logs.proto";
+import "trace.proto";
+
+// opentelemetry.proto.collector.metrics.v1
+message ExportMetricsServiceRequest {
+  repeated opentelemetry.proto.metrics.v1.ResourceMetrics resource_metrics = 1;
+}
+message ExportMetricsServiceResponse {
+  ExportMetricsPartialSuccess partial_success = 1;
+}
+message ExportMetricsPartialSuccess {
+  int64 rejected_data_points = 1;
+  string error_message = 2;
+}
+
+// opentelemetry.proto.collector.logs.v1
+message ExportLogsServiceRequest {
+  repeated opentelemetry.proto.logs.v1.ResourceLogs resource_logs = 1;
+}
+message ExportLogsServiceResponse {
+  ExportLogsPartialSuccess partial_success = 1;
+}
+message ExportLogsPartialSuccess {
+  int64 rejected_log_records = 1;
+  string error_message = 2;
+}
+
+// opentelemetry.proto.collector.trace.v1
+message ExportTraceServiceRequest {
+  repeated opentelemetry.proto.trace.v1.ResourceSpans resource_spans = 1;
+}
+message ExportTraceServiceResponse {
+  ExportTracePartialSuccess partial_success = 1;
+}
+message ExportTracePartialSuccess {
+  int64 rejected_spans = 1;
+  string error_message = 2;
+}
+
+// google.rpc.Status, the body of OTLP/HTTP error responses. Package names do not appear on the
+// wire, so these messages are wire-compatible with the upstream ones.
+message RpcStatus {
+  int32 code = 1;
+  string message = 2;
+}
