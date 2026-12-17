@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Schemas } from '@iomp/api-types';
 import type { PoolClient } from 'pg';
 import type { Principal } from '../auth/api-key.guard';
 import { CLOCK, type Clock } from '../common/clock';
 import { INVALID_JSON } from '../common/http';
+import { requestHash, requireIdempotencyKey, runIdempotent } from '../common/idempotency';
 import { ProblemError, schemaValidationFailed } from '../common/problem';
 import {
   checkEventTypeRules,
@@ -39,8 +40,6 @@ const MAX_EVENTS = 500;
 const MAX_EVENT_BYTES = 256 * 1024;
 const FUTURE_SKEW_MS = 5 * 60 * 1000;
 const LATE_AFTER_MS = 24 * 60 * 60 * 1000;
-const IDEMPOTENCY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const IDEMPOTENCY_KEY = /^[\x21-\x7E]{16,128}$/;
 
 interface SourceQuota {
   quota_events_per_second: number;
@@ -64,56 +63,20 @@ export class IngestService {
   ) {}
 
   async ingest(call: IngestCall): Promise<IngestResult> {
-    const key = call.idempotencyKey;
-    if (typeof key !== 'string' || !IDEMPOTENCY_KEY.test(key)) {
-      throw schemaValidationFailed(
-        [{ field: 'Idempotency-Key', code: key === undefined ? 'REQUIRED' : 'INVALID_FIELD' }],
-        'Idempotency-Key must be 16-128 printable ASCII characters',
-      );
-    }
+    const key = requireIdempotencyKey(call.idempotencyKey);
     const request = this.parseEnvelope(call.body);
     if (!call.principal.sourceIds.includes(request.source_id)) {
       throw new ProblemError(403, 'SOURCE_MISMATCH', 'Credential is not bound to this source', {
         detail: 'source_id is not bound to the API key',
       });
     }
-    const requestHash = createHash('sha256')
-      .update(call.rawBody ?? Buffer.from(JSON.stringify(call.body)))
-      .digest();
-
-    return this.db.transaction(async (tx) => {
-      const scope = [call.principal.serviceAccountId, call.method, call.path, key] as const;
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [scope.join('\n')]);
-
-      const now = this.clock.now();
-      const stored = await tx.query<{ request_sha256: Buffer; status_code: number; response_body: IngestReceipt }>(
-        `SELECT request_sha256, status_code, response_body FROM idempotency_records
-          WHERE principal_id = $1 AND method = $2 AND path = $3 AND key = $4 AND expires_at > $5`,
-        [...scope, now],
-      );
-      const previous = stored.rows[0];
-      if (previous) {
-        if (!previous.request_sha256.equals(requestHash)) {
-          throw new ProblemError(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key reused with a different body', {
-            detail: 'The key was first used with a different payload hash',
-          });
-        }
-        return { status: previous.status_code, body: previous.response_body };
-      }
-
-      const receipt = await this.accept(tx, request, now);
-      await tx.query(
-        `INSERT INTO idempotency_records
-           (principal_id, method, path, key, request_sha256, status_code, response_body, created_at, expires_at)
-         VALUES ($1, $2, $3, $4, $5, 202, $6, $7, $8)
-         ON CONFLICT (principal_id, method, path, key) DO UPDATE
-           SET request_sha256 = EXCLUDED.request_sha256, status_code = EXCLUDED.status_code,
-               response_body = EXCLUDED.response_body, created_at = EXCLUDED.created_at,
-               expires_at = EXCLUDED.expires_at`,
-        [...scope, requestHash, receipt, now, new Date(now.getTime() + IDEMPOTENCY_TTL_MS)],
-      );
-      return { status: 202, body: receipt };
-    });
+    return runIdempotent<IngestReceipt>(
+      this.db,
+      () => this.clock.now(),
+      { principalId: call.principal.serviceAccountId, method: call.method, path: call.path, key },
+      requestHash(call.rawBody, call.body),
+      async (tx, now) => ({ status: 202, body: await this.accept(tx, request, now) }),
+    );
   }
 
   private parseEnvelope(body: unknown): IngestRequest {

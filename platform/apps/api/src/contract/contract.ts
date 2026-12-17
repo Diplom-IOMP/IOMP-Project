@@ -38,6 +38,23 @@ export const validateIngestEnvelope: ValidateFunction = ajv.compile({
 });
 export const validateInputEvent: ValidateFunction = ajv.compile({ $ref: 'iomp-v1#/components/schemas/InputEvent' });
 
+const compiled = new Map<string, ValidateFunction>();
+
+// A validator for any schema in components/schemas of the contract.
+export function contractValidator(name: string): ValidateFunction {
+  let validate = compiled.get(name);
+  if (!validate) {
+    schema(name);
+    validate = ajv.compile({ $ref: `iomp-v1#/components/schemas/${name}` });
+    compiled.set(name, validate);
+  }
+  return validate;
+}
+
+export function contractEnum(name: string): string[] {
+  return (schema(name) as { enum: string[] }).enum;
+}
+
 export function fieldOf(error: ErrorObject): string {
   if (error.keyword === 'required') return `${error.instancePath}/${String(error.params.missingProperty)}`;
   if (error.keyword === 'additionalProperties') {

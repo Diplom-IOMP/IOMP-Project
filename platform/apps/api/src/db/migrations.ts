@@ -80,4 +80,41 @@ export const migrations: { id: string; sql: string }[] = [
       CREATE INDEX events_fingerprint_idx ON events (fingerprint, occurred_at);
     `,
   },
+  {
+    id: '002_cis',
+    sql: `
+      -- Configuration items (contract iomp-v1 CI, platform spec 4.1). Identity of a discovered CI is
+      -- (data_source_id, source_object_id), unique among CIs that are not deleted (GAP-AG-003).
+      CREATE TABLE cis (
+        id uuid PRIMARY KEY,
+        type text NOT NULL,
+        name text NOT NULL,
+        lifecycle_status text NOT NULL,
+        version integer NOT NULL CHECK (version >= 1),
+        owner_id uuid,
+        support_group_id uuid,
+        criticality integer CHECK (criticality BETWEEN 1 AND 5),
+        environment text,
+        location_id uuid,
+        ip_addresses text[] NOT NULL DEFAULT '{}',
+        dns_names text[] NOT NULL DEFAULT '{}',
+        tags jsonb NOT NULL DEFAULT '{}',
+        data_source_id uuid REFERENCES data_sources (id),
+        source_object_id text,
+        last_synced_at timestamptz,
+        technical_attributes jsonb NOT NULL DEFAULT '{}',
+        schema_version text NOT NULL DEFAULT '1.0',
+        -- Fields a person locked against source updates (FIELD_LOCKED).
+        locked_fields text[] NOT NULL DEFAULT '{}',
+        created_at timestamptz NOT NULL,
+        updated_at timestamptz NOT NULL,
+        deleted_at timestamptz,
+        CHECK ((data_source_id IS NULL) = (source_object_id IS NULL))
+      );
+      CREATE UNIQUE INDEX cis_identity_idx ON cis (data_source_id, source_object_id) WHERE deleted_at IS NULL;
+      CREATE INDEX cis_name_idx ON cis (name, id) WHERE deleted_at IS NULL;
+      CREATE INDEX cis_updated_idx ON cis (updated_at, id) WHERE deleted_at IS NULL;
+      CREATE INDEX cis_ip_idx ON cis USING gin (ip_addresses);
+    `,
+  },
 ];
