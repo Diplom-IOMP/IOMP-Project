@@ -15,7 +15,7 @@ describe('admin CLI', { skip: databaseUrl ? false : 'DATABASE_URL is not set' },
   before(async () => {
     t = await createTestApp();
     await t.db.pool.query(
-      'TRUNCATE events, idempotency_records, api_keys, service_account_sources, service_accounts, data_sources',
+      'TRUNCATE cis, events, idempotency_records, api_keys, service_account_sources, service_accounts, data_sources',
     );
   });
   after(async () => {

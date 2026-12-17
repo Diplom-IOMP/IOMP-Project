@@ -8,6 +8,7 @@ interface ProblemOptions {
   errors?: ProblemFieldError[];
   headers?: Record<string, string>;
   retryAfterSeconds?: number;
+  extensions?: Partial<Problem>;
 }
 
 // An RFC 9457 problem (platform spec 8.1). The `type` is derived from `code`:
@@ -34,7 +35,7 @@ export class ProblemError extends Error {
     if (this.options.detail !== undefined) body.detail = this.options.detail;
     if (this.options.errors !== undefined) body.errors = this.options.errors;
     if (this.options.retryAfterSeconds !== undefined) body.retry_after_seconds = this.options.retryAfterSeconds;
-    return body;
+    return { ...body, ...this.options.extensions };
   }
 
   headers(): Record<string, string> {

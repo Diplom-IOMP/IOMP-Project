@@ -35,6 +35,18 @@ export function sendProblem(req: FastifyRequest, reply: FastifyReply, problem: P
     .send(problem.toBody(req.requestId, req.url.split('?')[0] ?? req.url));
 }
 
+export function requireContentType(req: FastifyRequest, expected: string): void {
+  const actual = String(req.headers['content-type'] ?? '')
+    .split(';')[0]!
+    .trim()
+    .toLowerCase();
+  if (actual !== expected) {
+    throw new ProblemError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Unsupported media type', {
+      detail: `Content-Type must be ${expected}`,
+    });
+  }
+}
+
 // Wires request ids, the JSON body parser and gzip decoding. Errors from these hooks reach
 // ProblemFilter like any other. Used by main.ts and by tests.
 export function configureApp(app: NestFastifyApplication): void {
@@ -51,9 +63,10 @@ export function configureApp(app: NestFastifyApplication): void {
 
   fastify.addHook('preParsing', async (req, _reply, payload) => decodeBody(req, payload));
 
-  // JSON only (platform spec 8.1): any other media type is 415.
   fastify.removeAllContentTypeParsers();
-  fastify.addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, body, done) => {
+  // JSON and JSON Merge Patch only (platform spec 8.1). Each route checks which one it takes
+  // with requireContentType(); any other media type is 415.
+  fastify.addContentTypeParser(['application/json', 'application/merge-patch+json'], { parseAs: 'buffer' }, (req, body, done) => {
     const raw = body as Buffer;
     req.rawBody = raw;
     try {
